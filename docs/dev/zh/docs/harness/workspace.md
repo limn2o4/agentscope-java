@@ -417,7 +417,8 @@ tools: [read_file, grep_files]   # 可选；继承工具的白名单
   "mcpServers": {
     "amap": {
       "transport": "streamableHttp",
-      "url": "https://mcp.amap.com/mcp?key=${AMAP_API_KEY}"
+      "url": "https://mcp.amap.com/mcp?key=${AMAP_API_KEY}",
+      "registrationRetryAttempts": 5
     },
     "local-py": {
       "transport": "stdio",
@@ -431,8 +432,8 @@ tools: [read_file, grep_files]   # 可选；继承工具的白名单
 
 行为细节：
 
-- **MCP server 在构建期一次性注册到 toolkit**，agent 看到的就是这些 server 暴露的工具。
-- **`allow` / `deny` 在所有工具注册完之后才应用**——所以也会过滤掉 Harness 的内置工具（`read_file` / `memory_search` / `agent_spawn` 等）。**用 `allow` 列白名单时务必把要保留的内置工具一并列出**，否则会一起被砍掉。
+- MCP 服务默认在构建期注册。可选服务首次初始化或工具发现失败时，可设置正整数 `registrationRetryAttempts` 启用对应次数的后台重试（默认 `0`）。重试间隔从 1 秒开始指数增长，最长 30 秒。恢复成功后，工具会注册到同一个运行中的 Harness，仍遵守服务级工具筛选和工作区 allow/deny 规则；后续调用无需重启即可使用。必需服务仍在失败时终止构建。该机制不重试业务工具调用，也不刷新已成功注册的工具目录。注册监听器会收到每次尝试的结果（包括后台尝试），因此实现需要线程安全。关闭 Harness 会停止重试并关闭恢复的客户端。
+- **在构建期，`allow` / `deny` 在所有工具注册完之后才应用**——所以也会过滤掉 Harness 的内置工具（`read_file` / `memory_search` / `agent_spawn` 等）。**用 `allow` 列白名单时务必把要保留的内置工具一并列出**，否则会一起被砍掉。
 - `${ENV_VAR}` 语法做环境变量替换；未设置时给 warning 并替换成空字符串。
 - 不想用文件？直接 `builder.toolsConfig(ToolsConfig.builder()...)` 编程注入；要完全关掉读取用 `disableToolsConfig()`。
 - 在共享存储模式下，`tools.json` 走前面说的"远端为上层、本机模板为下层"的 overlay。

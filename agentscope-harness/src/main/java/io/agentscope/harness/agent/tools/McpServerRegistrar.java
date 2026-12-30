@@ -18,10 +18,17 @@ package io.agentscope.harness.agent.tools;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.mcp.McpClientBuilder;
 import io.agentscope.core.tool.mcp.McpClientWrapper;
+import io.modelcontextprotocol.client.transport.McpHttpClientTransportAuthorizationException;
+import io.modelcontextprotocol.spec.McpTransportException;
+import java.io.IOException;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -67,6 +74,16 @@ public final class McpServerRegistrar {
             Toolkit toolkit,
             Map<String, McpServerConfig> servers,
             McpServerRegistrationListener listener) {
+        register(toolkit, servers, listener, name -> true, (name, config) -> {}, name -> {});
+    }
+
+    static void register(
+            Toolkit toolkit,
+            Map<String, McpServerConfig> servers,
+            McpServerRegistrationListener listener,
+            Predicate<String> allowed,
+            BiConsumer<String, McpServerConfig> discoveryFailed,
+            Consumer<String> installed) {
         if (toolkit == null || servers == null || servers.isEmpty()) {
             return;
         }
@@ -86,7 +103,14 @@ public final class McpServerRegistrar {
                 continue;
             }
             try {
-                registerOne(toolkit, name, cfg);
+                registerClient(
+                        toolkit,
+                        name,
+                        cfg,
+                        buildClient(name, cfg),
+                        allowed,
+                        () -> discoveryFailed.accept(name, cfg),
+                        () -> installed.accept(name));
             } catch (Exception e) {
                 notifyListener(
                         listener, McpServerRegistrationResult.failed(name, cfg.getTransport(), e));
@@ -108,7 +132,7 @@ public final class McpServerRegistrar {
         }
     }
 
-    private static void notifyListener(
+    static void notifyListener(
             McpServerRegistrationListener listener, McpServerRegistrationResult result) {
         if (listener == null) {
             return;
@@ -124,19 +148,48 @@ public final class McpServerRegistrar {
         }
     }
 
-    private static void registerOne(Toolkit toolkit, String name, McpServerConfig cfg) {
-        registerClient(toolkit, name, cfg, buildClient(name, cfg));
-    }
-
     static void registerClient(
             Toolkit toolkit, String name, McpServerConfig cfg, McpClientWrapper wrapper) {
+        registerClient(toolkit, name, cfg, wrapper, tool -> true, () -> {}, () -> {});
+    }
+
+    private static void registerClient(
+            Toolkit toolkit,
+            String name,
+            McpServerConfig cfg,
+            McpClientWrapper wrapper,
+            Predicate<String> allowed,
+            Runnable discoveryFailed,
+            Runnable installed) {
         try {
-            wrapper.initialize().block();
-            List<String> selected =
-                    wrapper.listTools().block().stream()
-                            .map(tool -> tool.name())
-                            .filter(tool -> isToolEnabled(tool, cfg))
-                            .toList();
+            List<String> selected;
+            try {
+                wrapper.initialize().block();
+                selected =
+                        wrapper.listTools().block().stream()
+                                .map(tool -> tool.name())
+                                .filter(tool -> isToolEnabled(tool, cfg))
+                                .toList();
+            } catch (RuntimeException failure) {
+                if (!isPermanentDiscoveryFailure(failure)) {
+                    discoveryFailed.run();
+                }
+                throw failure;
+            }
+            List<String> originallySelected = selected;
+            String prefix = cfg.isPrefixToolNames() ? name + "__" : "";
+            selected = selected.stream().filter(tool -> allowed.test(prefix + tool)).toList();
+            if (!originallySelected.isEmpty()
+                    && selected.isEmpty()
+                    && cfg.getPropagateMetaOverrides() != null) {
+                validatePropagateMetaOverrides(name, cfg.getPropagateMetaOverrides());
+                if (!originallySelected.containsAll(cfg.getPropagateMetaOverrides().keySet())) {
+                    throw new IllegalArgumentException(
+                            "MCP metadata override does not match a selected tool for server '"
+                                    + name
+                                    + "'.");
+                }
+            }
             if (selected.isEmpty()) {
                 wrapper.close();
                 return;
@@ -150,9 +203,26 @@ public final class McpServerRegistrar {
             }
             Map<String, Boolean> overrides = cfg.getPropagateMetaOverrides();
             if (overrides != null) {
-                overrides.forEach((tool, flag) -> reg.propagateMeta(tool, flag));
+                // A workspace-denied tool was previously registered then removed by ToolFilter.
+                // Preserve validation for unknown server overrides, but never publish denied tools.
+                overrides.forEach(
+                        (tool, flag) -> {
+                            if (!originallySelected.contains(tool) || allowed.test(prefix + tool)) {
+                                reg.propagateMeta(tool, flag);
+                            }
+                        });
             }
-            reg.apply();
+            try {
+                reg.apply();
+            } catch (RuntimeException failure) {
+                // Core performs another discovery during apply() and rolls back its failed claim.
+                // Retry a transport failure here as well, but not conflicts or invalid metadata.
+                if (!isPermanentDiscoveryFailure(failure) && isTransportFailure(failure)) {
+                    discoveryFailed.run();
+                }
+                throw failure;
+            }
+            installed.run();
         } catch (RuntimeException | Error failure) {
             closeAfterFailedRegistration(wrapper, failure);
             throw failure;
@@ -172,6 +242,28 @@ public final class McpServerRegistrar {
                     cfg.getPropagateMetaDefault(),
                     cfg.getPropagateMetaOverrides());
         }
+    }
+
+    private static boolean isPermanentDiscoveryFailure(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof IllegalArgumentException
+                    || cause instanceof McpHttpClientTransportAuthorizationException
+                    || cause instanceof javax.net.ssl.SSLHandshakeException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTransportFailure(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof McpTransportException
+                    || cause instanceof IOException
+                    || cause instanceof TimeoutException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isToolEnabled(String tool, McpServerConfig cfg) {

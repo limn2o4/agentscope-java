@@ -423,7 +423,8 @@ A JSON file at the workspace root, read once during `build()`:
   "mcpServers": {
     "amap": {
       "transport": "streamableHttp",
-      "url": "https://mcp.amap.com/mcp?key=${AMAP_API_KEY}"
+      "url": "https://mcp.amap.com/mcp?key=${AMAP_API_KEY}",
+      "registrationRetryAttempts": 5
     },
     "local-py": {
       "transport": "stdio",
@@ -437,8 +438,8 @@ A JSON file at the workspace root, read once during `build()`:
 
 Behavior notes:
 
-- **MCP servers are registered into the toolkit once at build time**; the agent sees the tools they expose.
-- **`allow` / `deny` are applied after every tool has been registered** — including Harness built-ins (`read_file` / `memory_search` / `agent_spawn` / …). **When you use `allow` to whitelist, list the built-ins you want to keep too**, otherwise they get filtered out alongside everything else.
+- MCP servers are registered at build time by default. For an optional server whose initial initialization or tool discovery fails, set `registrationRetryAttempts` to a positive number to enable that many additional background attempts (default `0`). The retry delay starts at one second, doubles, and is capped at 30 seconds. Successful recovery publishes the tools into the same live Harness, respecting the server-level selection and workspace allow/deny rules; subsequent calls can use them without restarting the agent. Required servers still fail the build. This is not a retry of tool invocations or refresh of an already registered tool catalog. The registration listener receives a result for every attempt, including background attempts, so implementations must be thread-safe. Closing the Harness stops further attempts and closes recovered clients.
+- **At build time, `allow` / `deny` are applied after every tool has been registered** — including Harness built-ins (`read_file` / `memory_search` / `agent_spawn` / …). **When you use `allow` to whitelist, list the built-ins you want to keep too**, otherwise they get filtered out alongside everything else.
 - `${ENV_VAR}` syntax substitutes environment variables; missing variables warn and substitute the empty string.
 - Don't want a file? Pass `builder.toolsConfig(ToolsConfig.builder()...)` directly, or fully disable reading with `disableToolsConfig()`.
 - Under shared-store mode, `tools.json` follows the same "remote upper, local-template lower" overlay described above.

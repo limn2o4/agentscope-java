@@ -146,7 +146,7 @@ import io.agentscope.harness.agent.tool.SkillManageConfig;
 import io.agentscope.harness.agent.tool.SkillManageTool;
 import io.agentscope.harness.agent.tool.ThreadHistoryTool;
 import io.agentscope.harness.agent.tool.WebTools;
-import io.agentscope.harness.agent.tools.McpServerRegistrar;
+import io.agentscope.harness.agent.tools.McpRegistrationRecovery;
 import io.agentscope.harness.agent.tools.McpServerRegistrationListener;
 import io.agentscope.harness.agent.tools.ToolFilter;
 import io.agentscope.harness.agent.tools.ToolsConfig;
@@ -231,6 +231,7 @@ public class HarnessAgent implements Agent, AutoCloseable {
     private final SkillCurator skillCurator;
     private final SkillAuditLog skillAuditLog;
     private final Toolkit ownedMcpToolkit;
+    private final McpRegistrationRecovery mcpRegistrationRecovery;
 
     /** The subagent middleware (either SubagentsMiddleware or DynamicSubagentsMiddleware). */
     private final Object subagentMiddleware;
@@ -265,10 +266,12 @@ public class HarnessAgent implements Agent, AutoCloseable {
             Object subagentMiddleware,
             DistributedStore distributedStore,
             WorkspacePathNormalizer pathNormalizer,
-            Toolkit ownedMcpToolkit) {
+            Toolkit ownedMcpToolkit,
+            McpRegistrationRecovery mcpRegistrationRecovery) {
         this.delegate = delegate;
         this.namespaceAgentId = namespaceAgentId;
         this.ownedMcpToolkit = ownedMcpToolkit;
+        this.mcpRegistrationRecovery = mcpRegistrationRecovery;
         this.workspaceManager = workspaceManager;
         this.workspaceFactory = workspaceFactory;
         this.defaultSandboxContext = defaultSandboxContext;
@@ -531,6 +534,9 @@ public class HarnessAgent implements Agent, AutoCloseable {
     @Override
     public void close() {
         try {
+            if (mcpRegistrationRecovery != null) {
+                mcpRegistrationRecovery.close();
+            }
             // Drain fire-and-forget memory flush/maintenance so async memory/*.md writes do not
             // race with resource cleanup (e.g., temp workspace deletion in tests).
             io.agentscope.harness.agent.memory.MemoryBackgroundTasks.awaitQuiescence(
@@ -2386,8 +2392,9 @@ public class HarnessAgent implements Agent, AutoCloseable {
 
         /**
          * Sets the listener for terminal MCP server registration results produced while building
-         * this agent. The listener is not propagated to dynamically created subagents. Passing
-         * {@code null} disables result delivery.
+         * this agent and during opt-in recovery after build. The listener must be thread-safe
+         * when recovery is enabled. It is not propagated to dynamically created subagents.
+         * Passing {@code null} disables result delivery.
          */
         public Builder mcpServerRegistrationListener(
                 McpServerRegistrationListener mcpServerRegistrationListener) {
@@ -3450,11 +3457,11 @@ public class HarnessAgent implements Agent, AutoCloseable {
                     resolvedToolsConfig = ToolsConfigLoader.load(wsManager).orElse(null);
                 }
             }
+            McpRegistrationRecovery recovery = null;
             if (resolvedToolsConfig != null) {
-                McpServerRegistrar.register(
-                        agentToolkit,
-                        resolvedToolsConfig.getMcpServers(),
-                        mcpServerRegistrationListener);
+                recovery =
+                        McpRegistrationRecovery.register(
+                                agentToolkit, resolvedToolsConfig, mcpServerRegistrationListener);
             }
 
             Set<String> externalToolNames = agentToolkit.getToolNames();
@@ -3630,6 +3637,9 @@ public class HarnessAgent implements Agent, AutoCloseable {
                                     delegate.getToolkit().getTool(entry.getKey())
                                             != entry.getValue());
 
+            if (recovery != null) {
+                recovery.start(delegate.getToolkit());
+            }
             return new HarnessAgent(
                     delegate,
                     resolvedAgentId,
@@ -3648,7 +3658,8 @@ public class HarnessAgent implements Agent, AutoCloseable {
                     capturedSubagentMw,
                     distributedStore,
                     pathNormalizer,
-                    agentToolkit);
+                    agentToolkit,
+                    recovery);
         }
     }
 

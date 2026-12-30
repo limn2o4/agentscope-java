@@ -128,6 +128,53 @@ public class McpServerConfig {
     private boolean prefixToolNames;
     private boolean required;
 
+    /** Maximum background attempts after an optional server's initial discovery fails; zero disables recovery. */
+    @JsonProperty("registrationRetryAttempts")
+    private int registrationRetryAttempts;
+
+    public int getRegistrationRetryAttempts() {
+        return registrationRetryAttempts;
+    }
+
+    public void setRegistrationRetryAttempts(int attempts) {
+        if (attempts < 0) {
+            throw new IllegalArgumentException("registrationRetryAttempts must not be negative");
+        }
+        registrationRetryAttempts = attempts;
+    }
+
+    McpServerConfig snapshot() {
+        McpServerConfig copy = new McpServerConfig();
+        copy.transport = transport;
+        copy.command = command;
+        copy.args = copyList(args);
+        copy.env = copyMap(env);
+        copy.url = url;
+        copy.headers = copyMap(headers);
+        copy.queryParams = copyMap(queryParams);
+        copy.enableTools = copyList(enableTools);
+        copy.timeout = timeout;
+        copy.initializationTimeout = initializationTimeout;
+        copy.propagateMeta = propagateMeta;
+        copy.propagateMetaDefault = propagateMetaDefault;
+        copy.propagateMetaOverrides = copyMap(propagateMetaOverrides);
+        copy.defaultToolsEnabled = defaultToolsEnabled;
+        copy.disableTools = copyList(disableTools);
+        copy.prefixToolNames = prefixToolNames;
+        copy.required = required;
+        copy.connectionFailureHandler = connectionFailureHandler;
+        copy.registrationRetryAttempts = registrationRetryAttempts;
+        return copy;
+    }
+
+    private static <T> List<T> copyList(List<T> list) {
+        return list == null ? null : new java.util.ArrayList<>(list);
+    }
+
+    private static <K, V> Map<K, V> copyMap(Map<K, V> map) {
+        return map == null ? null : new java.util.LinkedHashMap<>(map);
+    }
+
     @com.fasterxml.jackson.annotation.JsonIgnore
     private java.util.function.Consumer<McpConnectionException> connectionFailureHandler;
 

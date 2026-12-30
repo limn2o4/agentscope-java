@@ -20,7 +20,8 @@ package io.agentscope.harness.agent.tools;
 public interface McpServerRegistrationListener {
 
     /**
-     * Invoked once after an MCP server entry is registered, fails registration, or is skipped.
+     * Invoked once per attempt after an MCP server entry is registered, fails registration, or
+     * is skipped. Opt-in background recovery may invoke this listener after the Harness is built.
      *
      * @param result terminal registration result
      */
